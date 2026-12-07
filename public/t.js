@@ -13,6 +13,10 @@
   var CLICK_AT_SUFFIX = "_at";
   var GOOGLE_LANDING_COOKIE = "_lucira_g_lp";
   var META_LANDING_COOKIE = "_lucira_m_lp";
+  // Our own copy of the last Meta click (same format as _fbc). Meta's pixel and
+  // the storefront also write _fbc, often before we load, so _fbc alone cannot
+  // tell us whether we have already saved a click's landing page.
+  var META_CLICK_COOKIE = "_lucira_fbc";
   // Cookies written by Google's own tag (gtag / GTM conversion linker).
   var GCL_AW_COOKIE = "_gcl_aw";
   var GCL_GB_COOKIE = "_gcl_gb";
@@ -86,6 +90,34 @@
     return parts.length >= 4 ? parts.slice(3).join(".") : null;
   }
 
+  function fbcTime(fbc) {
+    return Number(fbc.split(".")[2]) || 0;
+  }
+
+  // The latest Meta click. _fbc can be stale: the storefront's copy has no
+  // Domain, so it can sit in front of a newer one.
+  function currentFbc() {
+    var fbc = getCookie(FBC_COOKIE);
+    var own = getCookie(META_CLICK_COOKIE);
+    if (!fbc || !own) return fbc || own;
+    if (fbclidFromFbc(fbc) === fbclidFromFbc(own)) return fbc;
+    return fbcTime(own) > fbcTime(fbc) ? own : fbc;
+  }
+
+  // Landing page of this Meta click, or undefined if the saved one belongs to
+  // another click (its campaign would be wrong).
+  function metaLanding(fbc) {
+    var landing = readJsonCookie(META_LANDING_COOKIE);
+    var fbclid = fbclidFromFbc(fbc);
+    if (!landing || !fbclid) return undefined;
+    var own = getCookie(META_CLICK_COOKIE);
+    // Saved before META_CLICK_COOKIE existed: check the landing URL instead.
+    var same = own
+      ? fbclidFromFbc(own) === fbclid
+      : (landing.url || "").indexOf("fbclid=" + fbclid) !== -1;
+    return same ? landing : undefined;
+  }
+
   function landingInfo() {
     var info = {
       u: window.location.href.slice(0, 500),
@@ -122,11 +154,14 @@
     // Meta's fbc/fbp creation time is in milliseconds.
     var nowMs = Date.now();
 
-    // A new fbclid in the URL is a new ad click: overwrite _fbc so it always
-    // carries the latest click (Meta's guidance), not the first one.
+    // A new fbclid in the URL is a new ad click: make sure _fbc carries it
+    // (Meta's guidance: always the latest click) and save where it landed.
     var fbclid = getUrlParam("fbclid");
-    if (fbclid && fbclidFromFbc(getCookie(FBC_COOKIE)) !== fbclid) {
-      setCookie(FBC_COOKIE, "fb.1." + nowMs + "." + fbclid, CLICK_COOKIE_MAX_AGE);
+    if (fbclid && fbclidFromFbc(getCookie(META_CLICK_COOKIE)) !== fbclid) {
+      if (fbclidFromFbc(getCookie(FBC_COOKIE)) !== fbclid) {
+        setCookie(FBC_COOKIE, "fb.1." + nowMs + "." + fbclid, CLICK_COOKIE_MAX_AGE);
+      }
+      setCookie(META_CLICK_COOKIE, "fb.1." + nowMs + "." + fbclid, CLICK_COOKIE_MAX_AGE);
       setCookie(META_LANDING_COOKIE, landingInfo(), CLICK_COOKIE_MAX_AGE);
     }
 
@@ -165,6 +200,7 @@
 
   function buildPayload(eventName, data) {
     var d = data || {};
+    var fbc = currentFbc();
     return {
       event: eventName,
       event_id: d.event_id || uuid(),
@@ -192,14 +228,14 @@
         _gcl_gb: getCookie(GCL_GB_COOKIE) || undefined,
         _gcl_au: getCookie(GCL_AU_COOKIE) || undefined,
         _ga: getCookie(GA_COOKIE) || undefined,
-        fbclid: fbclidFromFbc(getCookie(FBC_COOKIE)) || undefined,
-        _fbc: getCookie(FBC_COOKIE) || undefined,
+        fbclid: fbclidFromFbc(fbc) || undefined,
+        _fbc: fbc || undefined,
         _fbp: getCookie(FBP_COOKIE) || undefined,
         client_cookie_id: getCookie("lcid") || undefined
       },
       landing: {
         google: readJsonCookie(GOOGLE_LANDING_COOKIE),
-        meta: readJsonCookie(META_LANDING_COOKIE)
+        meta: metaLanding(fbc)
       },
       consent: d.consent,
       source_url: window.location.href,
