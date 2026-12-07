@@ -974,6 +974,11 @@
     .src-tag.google { background: #e6f4ea; color: #137333; }
     .src-tag.meta   { background: #e6eefc; color: #2a5bb8; }
     .src-tag.direct { background: #f1f3f4; color: #5f6368; }
+    #campaigns-kpis .kpi { min-width: 0; }
+    #campaigns-kpis .kpi-sub { overflow-wrap: anywhere; }
+    .campaign-name { white-space: normal; overflow-wrap: anywhere; min-width: 240px; max-width: 460px; }
+    #campaigns-body tr { cursor: pointer; }
+    #campaigns-body tr.active td { background: var(--muted-bg, #f7f7f9); font-weight: 600; }
     .src-tag-split { color: var(--muted); font-size: 11px; margin-left: 6px; }
     .funnel-bars-section { margin-top: 24px; max-width: 820px; }
     .funnel-bars-section h3 {
@@ -1099,6 +1104,7 @@
           <button data-tab="conversions">Conversions</button>
           <button data-tab="analytics">Analytics</button>
           <button data-tab="visitor-analytics">Visitor Analytics</button>
+          <button data-tab="campaigns">Campaigns</button>
           <button data-tab="funnel">Funnel</button>
         </nav>
       </aside>
@@ -1352,6 +1358,95 @@
           </div>
         </section>
 
+        <section id="tab-campaigns" class="tab hidden">
+          <div class="page-header">
+            <h2>Campaigns</h2>
+            <div class="muted">Orders by sale date, visitors by first-seen date (India time)</div>
+          </div>
+          <div class="toolbar">
+            <select id="campaigns-range">
+              <option value="today">Today</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d" selected>Last 30 days</option>
+              <option value="all">All time</option>
+              <option value="custom">Custom range…</option>
+            </select>
+            <input type="date" id="campaigns-from" class="hidden" />
+            <input type="date" id="campaigns-to" class="hidden" />
+            <select id="campaigns-group" title="Which UTM value to group by">
+              <option value="campaign">By campaign (utm_campaign)</option>
+              <option value="source">By source / medium</option>
+              <option value="content">By ad content (utm_content)</option>
+              <option value="term">By keyword (utm_term)</option>
+            </select>
+            <select id="campaigns-model" title="Which ad click gets the credit">
+              <option value="last">Last ad click</option>
+              <option value="first">First ad click</option>
+            </select>
+            <select id="campaigns-channel" title="Store sales or website orders">
+              <option value="">Online + offline</option>
+              <option value="offline">Offline (store)</option>
+              <option value="online">Online (website)</option>
+            </select>
+            <select id="campaigns-platform" title="Ad platform">
+              <option value="">All platforms</option>
+              <option value="google">Google only</option>
+              <option value="meta">Meta only</option>
+            </select>
+            <input type="search" id="campaigns-search" placeholder="Search campaign name" autocomplete="off" />
+            <button class="btn-ghost" id="campaigns-refresh" type="button">Refresh</button>
+            <span class="toolbar-msg" id="campaigns-msg"></span>
+          </div>
+          <div class="kpi-grid" id="campaigns-kpis"></div>
+          <div class="attribution-orders-section">
+            <div class="orders-header">
+              <h3>Performance</h3>
+              <span class="muted" id="campaigns-count" style="font-size:12px;"></span>
+            </div>
+            <div class="attribution-note muted">
+              Each order is credited to one ad click, so the rows add up. Click a row to see its orders below. "Not in link" means the ad click was seen, but this UTM value was not saved with it.
+            </div>
+            <div class="table-wrap" style="max-height: 560px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th id="campaigns-name-head">Campaign</th>
+                    <th>Platform</th>
+                    <th class="num">New visitors</th>
+                    <th class="num">Store visits</th>
+                    <th class="num">Orders</th>
+                    <th class="num">Store</th>
+                    <th class="num">Online</th>
+                    <th class="num">Sales value</th>
+                    <th class="num">Avg order</th>
+                  </tr>
+                </thead>
+                <tbody id="campaigns-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="attribution-orders-section">
+            <div class="orders-header">
+              <h3 id="campaign-orders-title">Orders</h3>
+              <span class="muted" id="campaign-orders-count" style="font-size:12px;"></span>
+            </div>
+            <div class="table-wrap" style="max-height: 480px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Order ID</th>
+                    <th>Store</th>
+                    <th class="num">Amount</th>
+                    <th>Campaign</th>
+                  </tr>
+                </thead>
+                <tbody id="campaign-orders-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <section id="tab-funnel" class="tab hidden">
           <div class="page-header">
             <h2>Funnel</h2>
@@ -1559,6 +1654,7 @@
         if (tab === "conversions") loadConversions();
         if (tab === "analytics") loadAnalytics();
         if (tab === "visitor-analytics") loadVisitorAnalytics();
+        if (tab === "campaigns") loadCampaigns();
         if (tab === "funnel") loadFunnel();
         if (tab === "sync") loadSync();
       });
@@ -1645,6 +1741,7 @@
         if (prefix === "visitors") loadVisitors();
         else if (prefix === "analytics") loadAnalytics();
         else if (prefix === "visitor-analytics") loadVisitorAnalytics();
+        else if (prefix === "campaigns") loadCampaigns();
         else if (prefix === "funnel") loadFunnel();
         else loadConversions();
       }
@@ -2369,6 +2466,114 @@
       }
     }
 
+    // ---- Campaigns page ----
+
+    const CAMPAIGN_HEADS = { campaign: "Campaign", source: "Source / medium", content: "Ad content", term: "Keyword" };
+    const campaignState = { rows: [], orders: [], selected: null, request: 0 };
+
+    function campaignLabel(r) {
+      if (r.platform === "none") return `<span class="muted">No ad click</span>`;
+      return r.name ? esc(r.name) : `<span class="muted">Not in link</span>`;
+    }
+
+    function campaignPlatform(r) {
+      return r.platform === "none" ? `<span class="muted">—</span>` : srcTagPlain(r.platform);
+    }
+
+    function srcTagPlain(platform) {
+      return `<span class="src-tag ${platform}">${platform === "google" ? "Google" : "Meta"}</span>`;
+    }
+
+    // Platform and search filter what is already loaded; no re-fetch.
+    function visibleCampaigns() {
+      const platform = $("#campaigns-platform").value;
+      const term = $("#campaigns-search").value.trim().toLowerCase();
+      return campaignState.rows.filter(
+        (r) => (!platform || r.platform === platform) && (!term || (r.name || "").toLowerCase().includes(term))
+      );
+    }
+
+    function renderCampaigns() {
+      const rows = visibleCampaigns();
+      if (!rows.some((r) => r.key === campaignState.selected)) campaignState.selected = null;
+
+      const ads = rows.filter((r) => r.platform !== "none");
+      const sum = (list, f) => list.reduce((n, r) => n + r[f], 0);
+      const orders = sum(rows, "orders");
+      const adOrders = sum(ads, "orders");
+      const named = ads.filter((r) => r.name);
+      const best = named.find((r) => r.value > 0); // rows arrive sorted by value
+      $("#campaigns-kpis").innerHTML = [
+        kpi("Orders from ads", adOrders.toLocaleString(), `${pct(orders ? adOrders / orders : 0)} of ${orders.toLocaleString()} orders shown`),
+        kpi("Sales from ads", fmtMoney(sum(ads, "value"))),
+        kpi("Store visits from ads", sum(ads, "store_visits").toLocaleString()),
+        kpi("New visitors from ads", sum(ads, "visitors").toLocaleString()),
+        kpi("Name known", pct(adOrders ? sum(named, "orders") / adOrders : 0), "of orders from ads"),
+        kpi("Top by sales", best ? fmtMoney(best.value) : "—", best ? esc(best.name) : ""),
+      ].join("");
+
+      $("#campaigns-count").textContent = `${named.length} named, ${rows.length} rows`;
+      $("#campaigns-name-head").textContent = CAMPAIGN_HEADS[$("#campaigns-group").value];
+      $("#campaigns-body").innerHTML = rows.length
+        ? rows.map((r) => `
+            <tr data-campaign="${esc(r.key)}" class="${r.key === campaignState.selected ? "active" : ""}">
+              <td class="campaign-name">${campaignLabel(r)}</td>
+              <td>${campaignPlatform(r)}</td>
+              <td class="num">${r.visitors.toLocaleString()}</td>
+              <td class="num">${r.store_visits.toLocaleString()}</td>
+              <td class="num">${r.orders.toLocaleString()}</td>
+              <td class="num">${r.store_orders.toLocaleString()}</td>
+              <td class="num">${r.online_orders.toLocaleString()}</td>
+              <td class="num">${fmtMoney(r.value)}</td>
+              <td class="num">${r.orders ? fmtMoney(r.value / r.orders) : "—"}</td>
+            </tr>`).join("")
+        : `<tr><td colspan="9" class="muted center">Nothing matches these filters.</td></tr>`;
+      renderCampaignOrders(rows);
+    }
+
+    function renderCampaignOrders(rows) {
+      const byKey = new Map(rows.map((r) => [r.key, r]));
+      const sel = byKey.get(campaignState.selected);
+      const list = campaignState.orders.filter((o) => (sel ? o.key === sel.key : byKey.has(o.key)));
+      $("#campaign-orders-title").innerHTML = sel ? `Orders — ${campaignLabel(sel)}` : "Orders";
+      $("#campaign-orders-count").textContent = `${list.length} of ${campaignState.orders.length} orders`;
+      $("#campaign-orders-body").innerHTML = list.length
+        ? list.map((o) => {
+            const r = byKey.get(o.key);
+            return `
+              <tr class="row-main" data-key="${esc(o.order_id)}">
+                <td>${esc(fmtDateTime(o.event_time_ms))}</td>
+                <td><code>${esc(o.order_id)}</code></td>
+                <td>${esc(o.store)}</td>
+                <td class="num">${fmtMoney(o.amount, o.currency)}</td>
+                <td class="campaign-name">${r.platform === "none" ? "" : campaignPlatform(r) + " "}${campaignLabel(r)}</td>
+              </tr>`;
+          }).join("")
+        : `<tr><td colspan="5" class="muted center">No orders here.</td></tr>`;
+    }
+
+    async function loadCampaigns() {
+      const msg = $("#campaigns-msg");
+      msg.classList.remove("err");
+      msg.textContent = "Loading…";
+      const params = buildRangeQuery("campaigns");
+      for (const f of ["group", "model", "channel"]) params.set(f, $(`#campaigns-${f}`).value);
+      // Changing filters quickly: only the newest answer may be shown.
+      const request = ++campaignState.request;
+      try {
+        const a = await api("/admin/api/campaigns?" + params.toString());
+        if (request !== campaignState.request) return;
+        msg.textContent = a.truncated ? "Too much data for this range, older rows are left out. Narrow the dates." : "";
+        campaignState.rows = a.rows;
+        campaignState.orders = a.orders;
+        renderCampaigns();
+      } catch (err) {
+        if (request !== campaignState.request) return;
+        msg.classList.add("err");
+        msg.textContent = "Failed to load: " + err.message;
+      }
+    }
+
     // ---- Funnel page ----
 
     function fmtDate(ms) {
@@ -2464,7 +2669,21 @@
     wireRangeToggle("conversions");
     wireRangeToggle("analytics");
     wireRangeToggle("visitor-analytics");
+    wireRangeToggle("campaigns");
     wireRangeToggle("funnel");
+    ["group", "model", "channel"].forEach((f) => $(`#campaigns-${f}`).addEventListener("change", loadCampaigns));
+    $("#campaigns-refresh").addEventListener("click", loadCampaigns);
+    $("#campaigns-platform").addEventListener("change", renderCampaigns);
+    $("#campaigns-search").addEventListener("input", debounce(renderCampaigns, 200));
+    $("#campaigns-body").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr[data-campaign]");
+      if (!tr) return;
+      const key = tr.dataset.campaign;
+      campaignState.selected = campaignState.selected === key ? null : key;
+      $("#campaigns-body").querySelectorAll("tr").forEach((r) =>
+        r.classList.toggle("active", r.dataset.campaign === campaignState.selected));
+      renderCampaignOrders(visibleCampaigns());
+    });
     $("#visitor-analytics-refresh").addEventListener("click", loadVisitorAnalytics);
     $("#funnel-refresh").addEventListener("click", loadFunnel);
     $("#analytics-channel").addEventListener("change", loadAnalytics);
@@ -2488,6 +2707,7 @@
     wireExpand("#visitors-body", 6, (key) => Promise.resolve(renderVisitorExpansion(key)));
     wireExpand("#conversions-body", 9, (orderId) => renderConversionExpansion(orderId));
     wireExpand("#attribution-orders-body", 5, (orderId) => renderConversionExpansion(orderId));
+    wireExpand("#campaign-orders-body", 5, (orderId) => renderConversionExpansion(orderId));
     wireExpand("#sync-body", 11, (id) => Promise.resolve(renderSyncExpansion(id)));
 
     $("#visitors-search").addEventListener("input", debounce(loadVisitors, 350));

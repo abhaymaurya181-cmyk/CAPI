@@ -30,6 +30,7 @@ import {
   type AttributionClicks,
   type Channel,
 } from "../lib/analytics.js";
+import { summarizeCampaigns, type CampaignGroup } from "../lib/campaigns.js";
 import {
   INGEST_URL as GOOGLE_INGEST_URL,
   buildGooglePayload,
@@ -81,6 +82,10 @@ const IST_OFFSET_MS = 5.5 * 3600 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
 // Analytics loads every sale in the range; ~10 bills/day, so this is years.
 const ANALYTICS_MAX_ROWS = 5000;
+// Campaigns also reads store visits and all visitors (7,600+ in Dec 2026), so
+// "All time" needs more room. It only loads the few fields it uses.
+const CAMPAIGN_MAX_ROWS = 20_000;
+const CAMPAIGN_GROUPS: CampaignGroup[] = ["campaign", "source", "content", "term"];
 
 /**
  * Sale-date range for analytics, in India time: "today" starts at IST
@@ -309,6 +314,82 @@ export default async function adminApiRoute(app: FastifyInstance): Promise<void>
       range: { from: range.from?.toISOString() ?? null, to: range.to?.toISOString() ?? null },
       truncated: snap.size === ANALYTICS_MAX_ROWS,
       attribution,
+    });
+  });
+
+  // Campaigns page: visitors (by first-seen date), store visits and orders (by
+  // sale date) per ad campaign, from the UTM values saved with each ad click.
+  app.get<{
+    Querystring: {
+      range?: string; from?: string; to?: string;
+      model?: string; group?: string; channel?: string;
+    };
+  }>("/admin/api/campaigns", async (req, reply) => {
+    if (!requireBearer(req, reply, "LUCIRA_CREDS_CAPI")) return;
+    const range = parseIstSaleRange(req.query);
+    const inRange = (col: FirebaseFirestore.Query, field: string) => {
+      let q = col;
+      if (range.from) q = q.where(field, ">=", Timestamp.fromDate(range.from));
+      if (range.to) q = q.where(field, "<", Timestamp.fromDate(range.to));
+      return q.orderBy(field, "desc").limit(CAMPAIGN_MAX_ROWS);
+    };
+    const [vSnap, cSnap] = await Promise.all([
+      inRange(visitorsCol, "first_seen_at").select("click_ids").get(),
+      inRange(conversionsCol, "event_time")
+        .select(
+          "order_id", "order_amount", "currency", "event_time", "event_type", "action_source",
+          "store_name", "match", "pending_invoice", "shopify_order_id"
+        )
+        .get(),
+    ]);
+    let logs = cSnap.docs.map((d) => d.data() as ConversionLog);
+
+    // An online order's "waiting for invoice" placeholder can outlive its
+    // invoice row. Drop it when the invoice exists, so the order counts once.
+    const waitingIds = [
+      ...new Set(logs.filter((l) => l.pending_invoice).map((l) => l.shopify_order_id).filter((x): x is number => !!x)),
+    ];
+    const invoiced = new Set<number>();
+    const idBatches: number[][] = [];
+    for (let i = 0; i < waitingIds.length; i += 30) idBatches.push(waitingIds.slice(i, i + 30));
+    const invoiceSnaps = await Promise.all(
+      idBatches.map((ids) =>
+        conversionsCol.where("shopify_order_id", "in", ids).select("shopify_order_id", "pending_invoice").get()
+      )
+    );
+    for (const d of invoiceSnaps.flatMap((snap) => snap.docs)) {
+      if (!d.get("pending_invoice")) invoiced.add(d.get("shopify_order_id"));
+    }
+    logs = logs.filter((l) => !(l.pending_invoice && l.shopify_order_id && invoiced.has(l.shopify_order_id)));
+
+    // Clicks of every matched person (all their visitor docs).
+    const byKey = new Map<string, Pick<Visitor, "click_ids">>(vSnap.docs.map((d) => [d.id, d.data() as Visitor]));
+    const keysOf = (l: ConversionLog) =>
+      l.match?.visitor_key ? [l.match.visitor_key, ...(l.match.merged_visitor_keys ?? [])] : [];
+    const missing = [...new Set(logs.flatMap(keysOf))].filter((k) => !byKey.has(k));
+    if (missing.length) {
+      const docs = await db.getAll(...missing.map((k) => visitorsCol.doc(k)), { fieldMask: ["click_ids"] });
+      for (const d of docs) if (d.exists) byKey.set(d.id, d.data() as Visitor);
+    }
+
+    const { model, group, channel } = req.query;
+    const summary = summarizeCampaigns(
+      vSnap.docs.map((d) => d.data() as Visitor),
+      logs.map((log) => ({
+        log,
+        visitors: keysOf(log).map((k) => byKey.get(k)).filter((v) => v !== undefined),
+      })),
+      {
+        model: model === "first" ? "first" : "last",
+        group: CAMPAIGN_GROUPS.find((g) => g === group) ?? "campaign",
+        windowMs: clickWindowMs(),
+        channel: channel === "online" || channel === "offline" ? channel : undefined,
+      }
+    );
+    return reply.send({
+      range: { from: range.from?.toISOString() ?? null, to: range.to?.toISOString() ?? null },
+      truncated: vSnap.size === CAMPAIGN_MAX_ROWS || cSnap.size === CAMPAIGN_MAX_ROWS,
+      ...summary,
     });
   });
 
