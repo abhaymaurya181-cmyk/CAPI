@@ -91,3 +91,13 @@ test("preflight: needs a click id or a user identifier", () => {
   assert.equal(googlePreflightError(bare), "no_match_keys");
   assert.equal(googlePreflightError({ ...bare, gclid: "G" }), null);
 });
+
+test("payload: online order uses the website's transaction id, others their own", () => {
+  const online = log({ action_source: "website", order_id: "mp-514", google_transaction_id: "web-4086" });
+  assert.equal(buildGooglePayload(online, cfg).events[0].transactionId, "web-4086");
+  // Rows saved before this existed, or without an order number.
+  assert.equal(
+    buildGooglePayload(log({ action_source: "website", order_id: "mp-514" }), cfg).events[0].transactionId,
+    "mp-514"
+  );
+});

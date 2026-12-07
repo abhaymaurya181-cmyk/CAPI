@@ -82,6 +82,17 @@ export async function fetchMarketplaceInvoicePage(
   return json;
 }
 
+/**
+ * Google transaction id of an online order: `web-<Shopify order number>`.
+ * Must stay identical to the storefront's success page, whose Google tag
+ * reports the same order. The prefix keeps it apart from store bills, whose ids
+ * are plain numbers in the same Purchase action.
+ */
+export function webTransactionId(orderNo?: string | number): string | undefined {
+  const digits = String(orderNo ?? "").match(/(\d+)\D*$/)?.[1];
+  return digits ? `web-${digits}` : undefined;
+}
+
 /** Map a MarketPlace invoice row to our neutral SaleInput. */
 export function mapMarketplaceRow(row: MarketPlaceInvoiceRow): SaleInput | null {
   if (!row.transaction_id) return null;
@@ -110,6 +121,7 @@ export function mapMarketplaceRow(row: MarketPlaceInvoiceRow): SaleInput | null 
     // Carried through so the sync layer can delete a matching `mp-ord-*`
     // placeholder once the Invoice posts.
     shopify_order_id: row.marketplace_order_id,
+    google_transaction_id: webTransactionId(row.marketplace_order_no),
   };
 }
 

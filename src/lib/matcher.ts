@@ -48,6 +48,8 @@ export interface SaleInput {
   items?: SaleItem[];
   /** Shopify order id. Lets us dedup OrnaVerse Order vs OrnaVerse Invoice later. */
   shopify_order_id?: number;
+  /** Id to send Google instead of sale_id (see ConversionLog.google_transaction_id). */
+  google_transaction_id?: string;
   /**
    * True when sourced from a MarketPlace Order that has no Invoice yet.
    * Dispatcher skips Google/Meta sends for these; row still shows in admin so
@@ -203,6 +205,7 @@ export function buildConversion(
     event_type,
     ...(sale.items && sale.items.length ? { items: sale.items } : {}),
     ...(sale.shopify_order_id ? { shopify_order_id: sale.shopify_order_id } : {}),
+    ...(sale.google_transaction_id ? { google_transaction_id: sale.google_transaction_id } : {}),
     ...(sale.pending_invoice ? { pending_invoice: true } : {}),
     order_id: sale.sale_id,
     order_amount: sale.amount,

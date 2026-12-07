@@ -110,3 +110,17 @@ test("fetchOrnaverseMarketplaceSales: filters by posted status and document_date
   assert.equal(sales.length, 1);
   assert.equal(sales[0].sale_id, "mp-3");
 });
+
+test("online order id for Google: web-<order number>, kept on the conversion row", async () => {
+  const { webTransactionId, mapMarketplaceRow } = await import("../src/importers/ornaverse-marketplace.js");
+  const { buildConversion } = await import("../src/lib/matcher.js");
+  for (const v of ["4086", "#4086", "LJ-4086", 4086]) assert.equal(webTransactionId(v), "web-4086");
+  for (const v of [undefined, "", "n/a"]) assert.equal(webTransactionId(v), undefined);
+
+  const row = { transaction_id: 514, document_date: "2026-12-07T10:49:10Z", net_amount: 1000, mobile: "9000000001" };
+  const sale = mapMarketplaceRow({ ...row, marketplace_order_no: "4086" })!;
+  const c = buildConversion(sale, "ornaverse_marketplace", null, { action_source: "website" });
+  assert.equal(c.order_id, "mp-514");
+  assert.equal(c.google_transaction_id, "web-4086");
+  assert.equal(mapMarketplaceRow(row)!.google_transaction_id, undefined);
+});

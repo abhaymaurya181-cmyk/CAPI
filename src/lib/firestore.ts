@@ -177,6 +177,12 @@ export interface ConversionLog {
   /** Shopify order id, when the sale came from a marketplace feed. */
   shopify_order_id?: number;
   /**
+   * Transaction id for Google when it differs from order_id. Online orders use
+   * the id the website's own Google tag sends (`web-<Shopify order number>`),
+   * so Google counts the order once.
+   */
+  google_transaction_id?: string;
+  /**
    * True when the row came from MarketPlace/Order/List and no corresponding
    * Invoice exists yet. Dispatcher skips the Google/Meta send. Shown in admin
    * so stakeholders see the full order count on day 1.

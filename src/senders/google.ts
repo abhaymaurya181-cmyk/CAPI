@@ -76,8 +76,8 @@ export function buildGooglePayload(log: ConversionLog, cfg: GoogleConfig) {
     encoding: "HEX",
     events: [
       {
-        // order_id doubles as transactionId so a resend of the same sale is deduplicated.
-        transactionId: log.order_id,
+        // Same id on every send, so a resend of the same sale is deduplicated.
+        transactionId: log.google_transaction_id ?? log.order_id,
         eventTimestamp: log.event_time.toDate().toISOString(),
         eventSource: log.action_source === "physical_store" ? "IN_STORE" : "WEB",
         conversionValue,
