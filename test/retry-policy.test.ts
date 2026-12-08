@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isRetryable, MAX_ATTEMPTS, requeueReason, toSenderResult } from "../src/senders/retry-policy.js";
+import { isRetryable, MAX_ATTEMPTS, requeueReason, sendsTo, toSenderResult } from "../src/senders/retry-policy.js";
 import { Timestamp } from "@google-cloud/firestore";
 import type { SenderResult } from "../src/lib/firestore.js";
 
@@ -95,4 +95,22 @@ test("requeueReason: only when a send can work now", () => {
   assert.equal(requeueReason("meta_capi", rec({ error: "meta_not_configured" }), ctx({ eventMs: T0 - 70 * DAY })), null);
   assert.equal(requeueReason("google_ads", rec({ error: "google_not_configured" }), ctx({ eventMs: T0 - 70 * DAY })), "was_not_configured");
   assert.equal(requeueReason("google_ads", rec({ error: "google_not_configured" }), ctx({ eventMs: T0 - 95 * DAY })), null);
+});
+
+test("sendsTo: an online order goes to Google before its invoice only with a web- id, never to Meta", () => {
+  const online = { action_source: "website", event_type: "purchase" } as const;
+  const waiting = { ...online, pending_invoice: true };
+  assert.equal(sendsTo("google_ads", waiting), false);
+  assert.equal(sendsTo("google_ads", { ...waiting, google_transaction_id: "web-4200" }), true);
+  assert.equal(sendsTo("google_ads", online), true);
+  assert.equal(sendsTo("meta_capi", { ...waiting, google_transaction_id: "web-4200" }), false);
+  assert.equal(sendsTo("meta_capi", online), false);
+});
+
+test("sendsTo: store purchases go to both, store visits to Google only", () => {
+  assert.equal(sendsTo("meta_capi", { action_source: "physical_store" }), true);
+  assert.equal(sendsTo("google_ads", { action_source: "physical_store" }), true);
+  const visit = { action_source: "physical_store", event_type: "store_visit" } as const;
+  assert.equal(sendsTo("meta_capi", visit), false);
+  assert.equal(sendsTo("google_ads", visit), true);
 });

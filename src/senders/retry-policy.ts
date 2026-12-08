@@ -1,6 +1,21 @@
 import { Timestamp } from "@google-cloud/firestore";
-import type { SenderResult } from "../lib/firestore.js";
+import type { ConversionLog, SenderResult } from "../lib/firestore.js";
 import type { SendResult } from "./types.js";
+
+/**
+ * Whether this row is ever sent to this platform.
+ * Google: everything, except an online order not invoiced yet that has no
+ * `web-` transaction id: its invoice row is sent instead.
+ * Meta: store purchases only. The website's own pixel reports online orders,
+ * and a store visit has no Meta event.
+ */
+export function sendsTo(
+  sender: "meta_capi" | "google_ads",
+  log: Pick<ConversionLog, "action_source" | "event_type" | "pending_invoice" | "google_transaction_id">
+): boolean {
+  if (sender === "google_ads") return !log.pending_invoice || Boolean(log.google_transaction_id);
+  return log.action_source !== "website" && log.event_type !== "store_visit" && !log.pending_invoice;
+}
 
 export const MAX_ATTEMPTS = 6;
 // Wait before attempt 2, 3, ... (index = attempts already made - 1).

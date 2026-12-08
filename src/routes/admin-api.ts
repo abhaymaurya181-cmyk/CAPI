@@ -16,6 +16,7 @@ import { clickMode } from "../lib/click-ids.js";
 import { clickWindowMs } from "../lib/matcher.js";
 import { requireBearer } from "../lib/auth.js";
 import { dispatchConversion } from "../senders/dispatcher.js";
+import { sendsTo } from "../senders/retry-policy.js";
 import { requeueStuck } from "../lib/requeue.js";
 import { sweepRetries } from "./retry-sweep.js";
 import { hashEmail, hashPhoneForMeta } from "../lib/hash.js";
@@ -499,6 +500,7 @@ export default async function adminApiRoute(app: FastifyInstance): Promise<void>
           has_wbraid: Boolean(log.wbraid),
           has_fbc: Boolean(log.fbc),
           pending_invoice: Boolean(log.pending_invoice),
+          google_waits: !sendsTo("google_ads", log),
         };
       });
       return reply.send({ items, count: items.length });

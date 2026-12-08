@@ -3,6 +3,7 @@ import {
   conversionsCol,
   db,
   deletePendingInvoicePlaceholders,
+  invoicedShopifyOrders,
   syncRunsCol,
   syncStateCol,
   type ConversionSource,
@@ -354,11 +355,19 @@ export async function runOrnaverseMarketplaceRescan(): Promise<SyncRun & { id: s
 }
 
 /**
- * Scheduled / manual OrnaVerse MarketPlace Order pull — placeholders only.
- * Every row is written with pending_invoice:true so it shows on the dashboard
- * the moment the Shopify order lands in OrnaVerse. Google / Meta sends are
- * deferred until the Invoice posts, at which point the Invoice sync deletes
- * this placeholder and writes the real row.
+ * Orders whose invoice we already have are done: re-adding one would show it
+ * twice and send it to Google again.
+ */
+async function dropInvoicedOrders(orders: SaleInput[]): Promise<SaleInput[]> {
+  const invoiced = await invoicedShopifyOrders(orders.flatMap((o) => o.shopify_order_id ?? []));
+  return orders.filter((o) => !o.shopify_order_id || !invoiced.has(o.shopify_order_id));
+}
+
+/**
+ * Scheduled / manual OrnaVerse MarketPlace Order pull. Every row is written
+ * with pending_invoice:true and sent to Google the moment the Shopify order
+ * lands in OrnaVerse. When the Invoice posts, the Invoice sync writes the real
+ * row and deletes this one.
  */
 export async function runOrnaverseMarketplaceOrdersSync(trigger: SyncTrigger): Promise<SyncRun & { id: string }> {
   const source = "ornaverse_marketplace";
@@ -381,7 +390,7 @@ export async function runOrnaverseMarketplaceOrdersSync(trigger: SyncTrigger): P
 
     let sales: SaleInput[];
     try {
-      sales = await fetchMarketPlaceOrders(window.from, window.to);
+      sales = await dropInvoicedOrders(await fetchMarketPlaceOrders(window.from, window.to));
     } catch (err) {
       await ref.update({ status: "failed", error: (err as Error).message, finished_at: Timestamp.now() });
       return { ...((await ref.get()).data() as SyncRun), id: ref.id };
@@ -423,6 +432,7 @@ export async function runOrnaverseMarketplaceOrdersRescan(): Promise<SyncRun & {
     let fetched: { sales: SaleInput[]; capped: boolean };
     try {
       fetched = await fetchMarketPlaceOrdersDetailed(window.from, window.to);
+      fetched.sales = await dropInvoicedOrders(fetched.sales);
     } catch (err) {
       await ref.update({ status: "failed", error: (err as Error).message, finished_at: Timestamp.now() });
       return { ...((await ref.get()).data() as SyncRun), id: ref.id };

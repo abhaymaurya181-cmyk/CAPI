@@ -1,4 +1,5 @@
 import type { SaleInput } from "../lib/matcher.js";
+import { webTransactionId } from "./ornaverse-marketplace.js";
 import {
   getOrnaverseToken,
   joinPhone,
@@ -8,20 +9,22 @@ import {
 } from "./ornaverse.js";
 
 /**
- * MarketPlace Order importer — placeholder feed so the admin dashboard shows
- * online orders the moment Shopify creates them, not weeks later when the
- * Invoice posts.
+ * MarketPlace Order importer — online orders the moment Shopify creates them,
+ * not weeks later when the Invoice posts. They show in the admin and are sent
+ * to Google right away.
  *
  * Row semantics:
  *   - sale_id prefix `mp-ord-` so Order ids can't collide with the Invoice
  *     importer's `mp-<transaction_id>` rows.
- *   - pending_invoice: true on every row written by this importer. The
- *     dispatcher and matcher both see this flag and skip the Google / Meta
- *     send. Dashboards show the row with a "Pending invoice" chip.
+ *   - pending_invoice: true on every row written by this importer: not sent to
+ *     Meta, and shown with a "Pending invoice" chip.
+ *   - Google gets `web-<Shopify order number>`, the id the website's own tag
+ *     sends, so the order counts once. Orders from before SEND_ORDERS_FROM get
+ *     no id and wait for their invoice, as before (see sendsTo).
  *   - When the Invoice later posts, the Invoice importer will find a
  *     matching row by shopify_order_id (= MarketPlace.Order.marketplace_order_id)
- *     and delete this placeholder; the Invoice row then takes over and sends
- *     to the ad platforms normally.
+ *     and delete this one. The Invoice row takes over the Google result, or
+ *     sends the order itself if it was not sent yet.
  *
  * Status filter: document_status=1 (Posted) AND is_confirmed=true — the latter
  * is OrnaVerse's "customer committed, we're fulfilling" flag. Together they
@@ -31,6 +34,11 @@ import {
 const REQUEST_TIMEOUT_MS = 15_000;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
+
+// When the website's Google tag started sending `web-` ids (GTM version 133).
+// It reported earlier orders under their payment id, so sending those here
+// would count them twice.
+const SEND_ORDERS_FROM = Date.parse("2026-12-07T14:00:00Z");
 
 export interface MarketPlaceOrderRow {
   transaction_id?: number;
@@ -108,6 +116,7 @@ export function mapMarketPlaceOrderRow(row: MarketPlaceOrderRow): SaleInput | nu
     store_name: row.company_code ? `Online (${row.company_code})` : "Online",
     shopify_order_id: row.marketplace_order_id,
     pending_invoice: true,
+    google_transaction_id: eventMs >= SEND_ORDERS_FROM ? webTransactionId(row.marketplace_order_no) : undefined,
   };
 }
 

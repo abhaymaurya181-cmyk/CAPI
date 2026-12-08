@@ -1,6 +1,7 @@
 import { Timestamp } from "@google-cloud/firestore";
 import {
   conversionsCol,
+  findSentOnlineOrder,
   findVisitorCandidates,
   writeConversion,
   type ClickPair,
@@ -13,7 +14,7 @@ import {
 } from "./firestore.js";
 import { hashIdentity, normalizeZipIndia } from "./hash.js";
 import { clickMode, type ClickMode } from "./click-ids.js";
-import { pendingSender } from "../senders/retry-policy.js";
+import { pendingSender, sendsTo } from "../senders/retry-policy.js";
 
 /** One line item on a sale, display-only (admin UI). No PII. */
 export interface SaleItem {
@@ -52,9 +53,9 @@ export interface SaleInput {
   google_transaction_id?: string;
   /**
    * True when sourced from a MarketPlace Order that has no Invoice yet.
-   * Dispatcher skips Google/Meta sends for these; row still shows in admin so
-   * stakeholders see the full order count. When the Invoice eventually posts,
-   * the Invoice importer deletes this placeholder and writes the real row.
+   * Sent to Google right away when google_transaction_id is set, never to
+   * Meta. When the Invoice eventually posts, the Invoice importer writes the
+   * real row and deletes this one.
    */
   pending_invoice?: boolean;
 }
@@ -191,14 +192,13 @@ export function buildConversion(
 
   const country = (sale.country ?? "IN").trim();
   const action_source: "website" | "physical_store" = opts.action_source ?? "physical_store";
-  const isWebsite = action_source === "website";
   const event_type = opts.event_type ?? "purchase";
-  // Meta: skipped for website (Shopify client-side pixel already fires) and
-  //       for Store Visit (no Meta equivalent event; the eventual sale fires).
-  // Google: normally sent; deferred when the row is a MarketPlace Order
-  // placeholder (no Invoice yet). The Invoice importer will replace this row.
-  const skipMeta = isWebsite || event_type === "store_visit" || Boolean(sale.pending_invoice);
-  const skipGoogle = Boolean(sale.pending_invoice);
+  const sendInfo = {
+    action_source,
+    event_type,
+    pending_invoice: sale.pending_invoice,
+    google_transaction_id: sale.google_transaction_id,
+  };
 
   return {
     source,
@@ -243,8 +243,8 @@ export function buildConversion(
     client_ip_address: visitor?.client_ip_address,
     client_user_agent: visitor?.client_user_agent,
     action_source,
-    ...(skipMeta ? {} : { meta_capi: pendingSender(opts.nowMs) }),
-    ...(skipGoogle ? {} : { google_ads: pendingSender(opts.nowMs) }),
+    ...(sendsTo("meta_capi", sendInfo) ? { meta_capi: pendingSender(opts.nowMs) } : {}),
+    ...(sendsTo("google_ads", sendInfo) ? { google_ads: pendingSender(opts.nowMs) } : {}),
   };
 }
 
@@ -290,6 +290,16 @@ export async function ingestSale(
   const row = buildConversion(sale, source, match, { syncRunId, mode, windowMs, action_source, event_type });
   if (existing?.meta_capi?.status === "success") row.meta_capi = existing.meta_capi;
   if (existing?.google_ads?.status === "success") row.google_ads = existing.google_ads;
+
+  // Invoice of an online order already sent to Google when it was placed:
+  // take over that result instead of sending the order again.
+  if (sale.shopify_order_id && !sale.pending_invoice && row.google_ads?.status !== "success") {
+    const order = await findSentOnlineOrder(sale.shopify_order_id);
+    if (order) {
+      row.google_ads = order.google_ads;
+      row.google_transaction_id = order.google_transaction_id;
+    }
+  }
 
   await writeConversion(sale.sale_id, row, existing?.created_at);
   return {

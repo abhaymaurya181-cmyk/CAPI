@@ -184,8 +184,9 @@ export interface ConversionLog {
   google_transaction_id?: string;
   /**
    * True when the row came from MarketPlace/Order/List and no corresponding
-   * Invoice exists yet. Dispatcher skips the Google/Meta send. Shown in admin
-   * so stakeholders see the full order count on day 1.
+   * Invoice exists yet. Never sent to Meta; sent to Google only when
+   * google_transaction_id is set (see sendsTo). Shown in admin so stakeholders
+   * see the full order count on day 1.
    */
   pending_invoice?: boolean;
   order_id: string;
@@ -382,6 +383,28 @@ export async function updateConversionSender(
 export async function getConversion(orderId: string): Promise<ConversionLog | null> {
   const snap = await conversionsCol.doc(orderId).get();
   return snap.exists ? (snap.data() as ConversionLog) : null;
+}
+
+/** The not-yet-invoiced row of this online order, if Google already accepted it. */
+export async function findSentOnlineOrder(shopifyOrderId: number): Promise<ConversionLog | null> {
+  const snap = await conversionsCol.where("shopify_order_id", "==", shopifyOrderId).get();
+  const logs = snap.docs.map((d) => d.data() as ConversionLog);
+  return logs.find((l) => l.pending_invoice && l.google_ads?.status === "success") ?? null;
+}
+
+/** Which of these Shopify orders already have an invoice row. */
+export async function invoicedShopifyOrders(shopifyOrderIds: number[]): Promise<Set<number>> {
+  const ids = [...new Set(shopifyOrderIds)];
+  const found = new Set<number>();
+  // `in` supports up to 30 values per query (Firestore limit).
+  for (let i = 0; i < ids.length; i += 30) {
+    const snap = await conversionsCol
+      .where("shopify_order_id", "in", ids.slice(i, i + 30))
+      .select("shopify_order_id", "pending_invoice")
+      .get();
+    for (const d of snap.docs) if (!d.get("pending_invoice")) found.add(d.get("shopify_order_id"));
+  }
+  return found;
 }
 
 /**

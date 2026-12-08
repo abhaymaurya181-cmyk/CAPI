@@ -1,6 +1,6 @@
 import { FieldPath, Timestamp } from "@google-cloud/firestore";
 import { conversionsCol, db, type ConversionLog } from "./firestore.js";
-import { requeueReason, type RequeueReason } from "../senders/retry-policy.js";
+import { requeueReason, sendsTo, type RequeueReason } from "../senders/retry-policy.js";
 import { metaConfigured } from "../senders/meta.js";
 import { googleConfig } from "../senders/google.js";
 import type { Sender } from "../senders/dispatcher.js";
@@ -60,6 +60,7 @@ export async function requeueStuck(
     const update: Record<string, unknown> = {};
     const reasons: Array<{ sender: Sender; reason: RequeueReason }> = [];
     for (const sender of ["meta_capi", "google_ads"] as const) {
+      if (!sendsTo(sender, log)) continue;
       const reason = requeueReason(sender, log[sender], ctxFor(sender, eventMs));
       if (!reason) continue;
       // Credentials / live mode were the only problem: give the sale its full attempts.

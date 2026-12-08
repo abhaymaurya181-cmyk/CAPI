@@ -60,6 +60,13 @@ test("mapMarketPlaceOrderRow: tags pending_invoice:true and carries shopify_orde
   assert.equal(sale?.store_name, "Online (BO1)");
 });
 
+test("mapMarketPlaceOrderRow: web- id only for orders placed since the website tag sends it", () => {
+  const row = { transaction_id: 1, net_amount: 100, marketplace_order_no: "4200" };
+  const at = (document_date: string) => mapMarketPlaceOrderRow({ ...row, document_date })?.google_transaction_id;
+  assert.equal(at("2026-12-07T13:59:59Z"), undefined);
+  assert.equal(at("2026-12-07T14:00:00Z"), "web-4200");
+});
+
 test("mapMarketPlaceOrderRow: rejects ₹0 / missing id / missing date", () => {
   assert.equal(mapMarketPlaceOrderRow({ transaction_id: 1, document_date: "x", document_status: 1, net_amount: 0 }), null);
   assert.equal(mapMarketPlaceOrderRow({ document_date: "2026-11-13", document_status: 1, net_amount: 100 }), null);

@@ -240,3 +240,13 @@ test("buildConversion with a merged match: sends the merged click and records wh
   assert.equal(row.match?.visitor_key, "phoneKey");
   assert.deepEqual(row.match?.merged_visitor_keys, ["emailKey"]);
 });
+
+test("buildConversion: an online order without invoice queues Google only when it has a web- id", () => {
+  const order: SaleInput = { ...sale, pending_invoice: true, shopify_order_id: 1 };
+  const opts = { action_source: "website" } as const;
+  assert.equal(buildConversion(order, "ornaverse_marketplace", null, opts).google_ads, undefined);
+  const row = buildConversion({ ...order, google_transaction_id: "web-4200" }, "ornaverse_marketplace", null, opts);
+  assert.equal(row.google_ads?.status, "pending");
+  assert.equal(row.google_transaction_id, "web-4200");
+  assert.equal(row.meta_capi, undefined);
+});

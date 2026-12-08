@@ -1,10 +1,12 @@
+import { FieldValue } from "@google-cloud/firestore";
 import {
+  conversionsCol,
   getConversion,
   updateConversionSender,
 } from "../lib/firestore.js";
 import { sendPurchaseToMeta } from "./meta.js";
 import { sendToGoogle } from "./google.js";
-import { toSenderResult } from "./retry-policy.js";
+import { sendsTo, toSenderResult } from "./retry-policy.js";
 
 export type Sender = "meta_capi" | "google_ads";
 
@@ -20,24 +22,16 @@ export async function dispatchConversion(orderId: string, only?: Sender): Promis
 
   const tasks: Promise<void>[] = [];
 
-  const isStoreVisit = log.event_type === "store_visit";
-  const isWebsite = log.action_source === "website";
+  // A queued send that will never happen: drop it, or it would come back on
+  // every sweep and crowd out real retries.
+  for (const sender of ["meta_capi", "google_ads"] as const) {
+    if (!sendsTo(sender, log) && log[sender]?.next_retry_at) {
+      tasks.push(conversionsCol.doc(orderId).update({ [sender]: FieldValue.delete() }).then(() => undefined));
+    }
+  }
 
-  // Orders pulled from MarketPlace/Order/List without a matching Invoice are
-  // placeholders — they show in the admin so the dashboard matches Shopify's
-  // raw order count, but we don't send to ad platforms until the Invoice
-  // posts. buildConversion omits sender records for these, but double-guard
-  // in case an existing row flips state during a sync run.
-  if (log.pending_invoice) return;
-
-  // Website orders: Shopify's own pixel already reports to Meta client-side,
-  // so a server CAPI would double-count. Google Ads server-side send IS wanted
-  // (Google dedupes by transactionId across gtag + server), gated by a
-  // dedicated validate flag so we can stage it on separately from store sales.
-  // Store Visits have no Meta equivalent — the sale itself fires Meta.
   if (
-    !isStoreVisit &&
-    !isWebsite &&
+    sendsTo("meta_capi", log) &&
     log.meta_capi?.status !== "success" &&
     (!only || only === "meta_capi")
   ) {
@@ -49,7 +43,9 @@ export async function dispatchConversion(orderId: string, only?: Sender): Promis
     );
   }
 
-  if (log.google_ads?.status !== "success" && (!only || only === "google_ads")) {
+  // Online orders too: Google dedupes by transactionId across the website's
+  // own tag and this send. They have their own validate-only flag.
+  if (sendsTo("google_ads", log) && log.google_ads?.status !== "success" && (!only || only === "google_ads")) {
     const attempts = (log.google_ads?.retries ?? 0) + 1;
     tasks.push(
       sendToGoogle(log).then((res) =>

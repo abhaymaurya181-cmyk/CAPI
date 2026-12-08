@@ -2044,7 +2044,7 @@
           <td>${fmtMoney(c.amount, c.currency)}</td>
           <td>${c.matched_by ? esc(c.matched_by) : `<span class="muted">no visitor</span>`}</td>
           <td>${statusPill(c.meta_status)}</td>
-          <td>${c.pending_invoice ? `<span class="pending-invoice-chip">Pending invoice</span>` : statusPill(c.google_status)}</td>
+          <td>${c.google_waits ? "" : statusPill(c.google_status)}${c.pending_invoice ? ` <span class="pending-invoice-chip">Pending invoice</span>` : ""}</td>
           <td>${[
             clickBadge("gclid", c.has_gclid),
             clickBadge("gbraid", c.has_gbraid),
